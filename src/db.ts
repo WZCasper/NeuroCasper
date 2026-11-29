@@ -194,6 +194,10 @@ export async function updateChannelTemplate(env: Env, channelId: number, templat
   await env.DB.prepare("UPDATE channels SET message_template = ? WHERE id = ?").bind(template, channelId).run();
 }
 
+export async function updateChannelVideoTemplate(env: Env, channelId: number, template: string): Promise<void> {
+  await env.DB.prepare("UPDATE channels SET video_message_template = ? WHERE id = ?").bind(template, channelId).run();
+}
+
 /** The chat's settings row, looked up by Telegram chat ID alone -- used by
  * the chat_member handler, which knows only which chat someone joined, not
  * who registered it. Returns null when nobody has registered the chat with

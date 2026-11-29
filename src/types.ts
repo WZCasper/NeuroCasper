@@ -44,6 +44,11 @@ export interface ChannelRow {
   telegram_chat_id: number;
   title: string | null;
   message_template: string;
+  /** Template for "new video" notifications -- separate from
+   * message_template above (used for "stream started"). Same {title}
+   * placeholder as message_template; neither supports {game} (see
+   * publish.ts's buildCaption). */
+  video_message_template: string;
   auto_pin: number;
   auto_unpin: number;
   /** 1/0: greet new group members (see src/lib/moderation-settings.ts). */
@@ -230,6 +235,7 @@ export type SessionState =
   | { step: "awaiting_link_url"; data: { streamer_id: number; label: string } }
   | { step: "awaiting_link_url_edit"; data: { streamer_id: number; link_id: number } }
   | { step: "awaiting_template"; data: { channel_id: number } }
+  | { step: "awaiting_video_template"; data: { channel_id: number } }
   | { step: "awaiting_welcome_template"; data: { channel_id: number } }
   | { step: "awaiting_leave_template"; data: { channel_id: number } }
   | { step: "awaiting_welcome_delete_after"; data: { channel_id: number } }

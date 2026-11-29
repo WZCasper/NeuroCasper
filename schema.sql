@@ -51,6 +51,15 @@ CREATE TABLE channels (
   telegram_chat_id  INTEGER NOT NULL,
   title             TEXT,
   message_template  TEXT NOT NULL DEFAULT '{title}',
+  -- Separate template for "new video" notifications -- added so editing
+  -- the live-notification text above no longer also changes the text
+  -- shown for new-video posts (see
+  -- migrations/014_add_video_message_template.sql, and src/lib/publish.ts
+  -- for where each is actually applied). Same {title} placeholder as
+  -- message_template; neither template supports {game} (no reliable
+  -- per-stream "current game" data from YouTube or TikTok -- see the
+  -- comment in publish.ts's buildCaption).
+  video_message_template  TEXT NOT NULL DEFAULT '{title}',
   auto_pin          INTEGER NOT NULL DEFAULT 1,
   auto_unpin        INTEGER NOT NULL DEFAULT 1,
   -- New-member moderation, editable per chat in /settings. NULL template /

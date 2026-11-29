@@ -39,6 +39,7 @@ import {
   updateChannelSpamPhrases,
   updateChannelTemplate,
   updateChannelUrlBlacklist,
+  updateChannelVideoTemplate,
   updateChannelWelcomeDeleteAfter,
   updateChannelWelcomeTemplate,
   updateExtraLinkUrl,
@@ -329,6 +330,8 @@ export function registerHandlers(bot: Bot<BotContext>, env: Env): void {
       await handleLinkUrlEditInput(ctx, env, session.data);
     } else if (session.step === "awaiting_template") {
       await handleTemplateInput(ctx, env, session.data);
+    } else if (session.step === "awaiting_video_template") {
+      await handleVideoTemplateInput(ctx, env, session.data);
     } else if (session.step === "awaiting_welcome_template") {
       await handleWelcomeTemplateInput(ctx, env, session.data);
     } else if (session.step === "awaiting_welcome_delete_after") {
@@ -1302,7 +1305,16 @@ async function handleSettingsCallback(ctx: BotContext, env: Env, rest: string[])
     const channelId = Number(rest[1]);
     await setSession(env, ctx.dbUser.id, { step: "awaiting_template", data: { channel_id: channelId } });
     await ctx.editMessageText(
-      `Отправьте новый текст уведомления (показывается под заголовком «\u{1F534} {streamer} начал трансляцию!»).\nПлейсхолдеры: {title} {game}\n\nПо умолчанию:\n${DEFAULT_TEMPLATE}`,
+      `Отправьте новый текст уведомления о НАЧАЛЕ ЭФИРА (показывается под заголовком «\u{1F534} {streamer} начал трансляцию!»). На уведомления о новом видео это не повлияет — для них отдельный пункт.\nПлейсхолдер: {title}\n\nПо умолчанию:\n${DEFAULT_TEMPLATE}`,
+    );
+    return;
+  }
+
+  if (action === "vtpl" && rest[1]) {
+    const channelId = Number(rest[1]);
+    await setSession(env, ctx.dbUser.id, { step: "awaiting_video_template", data: { channel_id: channelId } });
+    await ctx.editMessageText(
+      `Отправьте новый текст уведомления о НОВОМ ВИДЕО (показывается под заголовком «\u{1F3AC} Новое видео от {streamer}!»). На уведомления о начале эфира это не повлияет — для них отдельный пункт.\nПлейсхолдер: {title} (у TikTok видео может не иметь названия — тогда это место останется пустым)\n\nПо умолчанию:\n${DEFAULT_TEMPLATE}`,
     );
     return;
   }
@@ -1410,14 +1422,17 @@ async function renderChannelSettings(ctx: BotContext, env: Env, channel: Channel
     `Автозакрепление: ${channel.auto_pin ? "вкл" : "выкл"}\n` +
     `Автооткрепление: ${channel.auto_unpin ? "вкл" : "выкл"}\n\n` +
     `Стримеры:\n${list}\n\n` +
-    `Текст уведомления:\n${channel.message_template}`;
+    `Текст уведомления о начале эфира:\n${channel.message_template}\n\n` +
+    `Текст уведомления о новом видео:\n${channel.video_message_template}`;
 
   const kb = new InlineKeyboard()
     .text(toggleButtonLabel("Автозакрепление", Boolean(channel.auto_pin)), `set:pin:${channel.id}`)
     .row()
     .text(toggleButtonLabel("Автооткрепление", Boolean(channel.auto_unpin)), `set:unpin:${channel.id}`)
     .row()
-    .text("Изменить текст уведомления", `set:tpl:${channel.id}`)
+    .text("Изменить текст уведомления о начале эфира", `set:tpl:${channel.id}`)
+    .row()
+    .text("Изменить текст уведомления о новом видео", `set:vtpl:${channel.id}`)
     .row()
     .text("👤 Управлять стримерами", `set:strs:${channel.id}`)
     .row()
@@ -1810,7 +1825,15 @@ async function handleTemplateInput(ctx: BotContext, env: Env, data: { channel_id
   if (!text) return;
   await setSession(env, ctx.dbUser.id, IDLE_SESSION);
   await updateChannelTemplate(env, data.channel_id, text);
-  await ctx.reply("✅ Текст уведомления обновлён.");
+  await ctx.reply("✅ Текст уведомления о начале эфира обновлён.");
+}
+
+async function handleVideoTemplateInput(ctx: BotContext, env: Env, data: { channel_id: number }): Promise<void> {
+  const text = ctx.message?.text?.trim();
+  if (!text) return;
+  await setSession(env, ctx.dbUser.id, IDLE_SESSION);
+  await updateChannelVideoTemplate(env, data.channel_id, text);
+  await ctx.reply("✅ Текст уведомления о новом видео обновлён.");
 }
 
 // ---------------------------------------------------------------------------
@@ -1835,6 +1858,7 @@ const MODERATION_ACTIONS = new Set([
   "ltg", // leave-announcement: on/off
   "ltx", // leave-announcement: edit text
   "lrs", // leave-announcement: reset text to default
+  "htg", // hide Telegram's own join/leave service messages: on/off
   "atg", // AntiLink: on/off
   "awl", // AntiLink whitelist: list (paginated)
   "awa", // AntiLink whitelist: add prompt

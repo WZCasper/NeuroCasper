@@ -49,7 +49,16 @@ function buildCaption(channel: ChannelRow, kind: PostKind, streamerName: string,
     kind === "live"
       ? `\u{1F534} ${streamerName} начал трансляцию!`
       : `\u{1F3AC} Новое видео от ${streamerName}!`;
-  const body = renderTemplate(channel.message_template, {
+  const template = kind === "live" ? channel.message_template : channel.video_message_template;
+  // platform/game/link are always "" -- there's no reliable source for them:
+  // neither YouTube's nor TikTok's APIs expose a per-stream "current game"
+  // the way Twitch's does (and Twitch itself isn't tracked -- see README,
+  // "dropped due to the 2FA requirement for registering a dev app"), so
+  // {game} isn't offered as a placeholder in /settings (see telegram.ts's
+  // "tpl"/"vtpl" prompts). Keep these keys passed as empty rather than
+  // removing them from TemplateVars, since that interface is shared with
+  // the welcome-text renderer in moderation-settings.ts.
+  const body = renderTemplate(template, {
     streamer: streamerName,
     platform: "",
     title,
