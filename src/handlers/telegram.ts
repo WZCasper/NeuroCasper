@@ -654,46 +654,40 @@ async function handleMyChatMemberUpdate(ctx: BotContext, env: Env): Promise<void
     // name appears as the actor in the chat, e.g. "CLUB WARZONE added
     // NeuroINFO", which is the giveaway this happened). Only an admin can
     // post as that account in the first place, so its id alone already
-    // answers "was this an admin" -- looking it up via getChatMember
-    // would check the placeholder account itself (not a real admin, and
-    // not always even a real member), wrongly failing a genuine admin.
+    // answers "was this an admin" -- it's a placeholder, not a real
+    // member, so it won't appear in the getChatAdministrators list below.
     const ANONYMOUS_ADMIN_ID = 1087968824;
 
+    // getChatAdministrators, NOT getChatMember(chat.id, actor.id): at this
+    // point the bot has (at most) just been added as a *regular* member --
+    // any admin rights are a separate promotion that, if it happens at
+    // all, happens after this. getChatMember on another user in a group
+    // requires the calling bot to already be an admin itself, and fails
+    // with 400 CHAT_ADMIN_REQUIRED otherwise -- which is exactly what was
+    // happening here, for every admin, every time (confirmed via a
+    // temporary diagnostic that printed the raw Telegram error). Unlike
+    // getChatMember, getChatAdministrators has no such requirement.
+    //
     // Fails closed on purpose: if this lookup itself fails (a transient
-    // Telegram API error), actorMember stays null and actorIsAdmin below
+    // Telegram API error), admins stays null and actorIsAdmin below
     // becomes false -- same outcome as a confirmed non-admin. The
     // asymmetry is deliberate: worst case on a network hiccup is the bot
     // leaves and an admin re-adds it, which is a minor inconvenience; the
     // alternative (fail open, treat a lookup failure as "assume admin")
     // would let exactly the case point 4 asks to block -- a non-admin
     // adding the bot -- through undetected during any such hiccup.
-    let actorLookupError: string | null = null;
-    const actorMember =
-      actor.id === ANONYMOUS_ADMIN_ID
-        ? null
-        : await ctx.api.getChatMember(chat.id, actor.id).catch((err) => {
-            console.error(`getChatMember failed while checking who added the bot to chat ${chat.id}:`, err);
-            actorLookupError = err instanceof Error ? err.message : String(err);
-            return null;
-          });
+    const admins = await ctx.api.getChatAdministrators(chat.id).catch((err) => {
+      console.error(`getChatAdministrators failed while checking who added the bot to chat ${chat.id}:`, err);
+      return null;
+    });
     const actorIsAdmin =
-      actor.id === ANONYMOUS_ADMIN_ID ||
-      (!!actorMember && (actorMember.status === "creator" || actorMember.status === "administrator"));
+      actor.id === ANONYMOUS_ADMIN_ID || (admins !== null && admins.some((m) => m.user.id === actor.id));
 
     if (!actorIsAdmin) {
-      // TEMPORARY diagnostic (remove once the real cause is found): this
-      // branch is now firing for accounts that should pass (owner/admin,
-      // anonymity off), which shouldn't happen if the logic above is
-      // right. Showing exactly what the lookup saw, right in the chat,
-      // means we don't need Cloudflare dashboard/log access to see it.
-      const diag = actorLookupError
-        ? `getChatMember error: ${actorLookupError}`
-        : `getChatMember status: ${actorMember?.status ?? "(no result)"}, actor.id: ${actor.id}, chat.id: ${chat.id}, chat.type: ${chat.type}`;
       await ctx.api
         .sendMessage(
           chat.id,
-          `Добавлять меня в ${noun} может только администратор. Покидаю чат — попросите администратора добавить меня снова.\n\n` +
-            `[временная диагностика] ${diag}`,
+          `Добавлять меня в ${noun} может только администратор. Покидаю чат — попросите администратора добавить меня снова.`,
         )
         .catch(() => undefined);
       await ctx.api.leaveChat(chat.id).catch(() => undefined);
