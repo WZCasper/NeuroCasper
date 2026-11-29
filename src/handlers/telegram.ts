@@ -647,6 +647,18 @@ async function handleMyChatMemberUpdate(ctx: BotContext, env: Env): Promise<void
   if (!wasMember && isNowMember) {
     const actor = update.from;
 
+    // An admin posting/acting with "Remain Anonymous" turned on shows up
+    // here as Telegram's fixed "GroupAnonymousBot" pseudo-account (id
+    // 1087968824) instead of their real user id -- this includes adding
+    // the bot to the group, not just sending messages (the group's own
+    // name appears as the actor in the chat, e.g. "CLUB WARZONE added
+    // NeuroINFO", which is the giveaway this happened). Only an admin can
+    // post as that account in the first place, so its id alone already
+    // answers "was this an admin" -- looking it up via getChatMember
+    // would check the placeholder account itself (not a real admin, and
+    // not always even a real member), wrongly failing a genuine admin.
+    const ANONYMOUS_ADMIN_ID = 1087968824;
+
     // Fails closed on purpose: if this lookup itself fails (a transient
     // Telegram API error), actorMember stays null and actorIsAdmin below
     // becomes false -- same outcome as a confirmed non-admin. The
@@ -655,18 +667,33 @@ async function handleMyChatMemberUpdate(ctx: BotContext, env: Env): Promise<void
     // alternative (fail open, treat a lookup failure as "assume admin")
     // would let exactly the case point 4 asks to block -- a non-admin
     // adding the bot -- through undetected during any such hiccup.
-    const actorMember = await ctx.api.getChatMember(chat.id, actor.id).catch((err) => {
-      console.error(`getChatMember failed while checking who added the bot to chat ${chat.id}:`, err);
-      return null;
-    });
+    let actorLookupError: string | null = null;
+    const actorMember =
+      actor.id === ANONYMOUS_ADMIN_ID
+        ? null
+        : await ctx.api.getChatMember(chat.id, actor.id).catch((err) => {
+            console.error(`getChatMember failed while checking who added the bot to chat ${chat.id}:`, err);
+            actorLookupError = err instanceof Error ? err.message : String(err);
+            return null;
+          });
     const actorIsAdmin =
-      !!actorMember && (actorMember.status === "creator" || actorMember.status === "administrator");
+      actor.id === ANONYMOUS_ADMIN_ID ||
+      (!!actorMember && (actorMember.status === "creator" || actorMember.status === "administrator"));
 
     if (!actorIsAdmin) {
+      // TEMPORARY diagnostic (remove once the real cause is found): this
+      // branch is now firing for accounts that should pass (owner/admin,
+      // anonymity off), which shouldn't happen if the logic above is
+      // right. Showing exactly what the lookup saw, right in the chat,
+      // means we don't need Cloudflare dashboard/log access to see it.
+      const diag = actorLookupError
+        ? `getChatMember error: ${actorLookupError}`
+        : `getChatMember status: ${actorMember?.status ?? "(no result)"}, actor.id: ${actor.id}, chat.id: ${chat.id}, chat.type: ${chat.type}`;
       await ctx.api
         .sendMessage(
           chat.id,
-          `Добавлять меня в ${noun} может только администратор. Покидаю чат — попросите администратора добавить меня снова.`,
+          `Добавлять меня в ${noun} может только администратор. Покидаю чат — попросите администратора добавить меня снова.\n\n` +
+            `[временная диагностика] ${diag}`,
         )
         .catch(() => undefined);
       await ctx.api.leaveChat(chat.id).catch(() => undefined);
