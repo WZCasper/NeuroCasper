@@ -1,0 +1,66 @@
+# Run once, manually (Actions tab -> this workflow -> "Run workflow"), to
+# apply migrations/016_add_triggers.sql to the live D1 database -- adds
+# the triggers table that backs the new word/phrase auto-reply feature,
+# managed per group through a Telegram Mini App (/settings -> group ->
+# "🔤 Триггеры").
+#
+# Safe to re-run: same check-first pattern as 12-/13-migrate-*.yml --
+# checks sqlite_master for the triggers table and skips the whole file if
+# it's already there (this migration creates a new TABLE rather than
+# adding a COLUMN, so the check queries sqlite_master instead of
+# PRAGMA table_info).
+#
+# Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as repo secrets
+# (same ones the other migration workflows already use).
+name: "16) Add triggers table to D1"
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check whether the migration is already applied
+        id: check
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: d1 execute neurocasper-db --remote --json --command "SELECT name FROM sqlite_master WHERE type='table' AND name='triggers'"
+
+      - name: Decide whether to apply it
+        id: decide
+        env:
+          CHECK_OUTPUT: ${{ steps.check.outputs.command-output }}
+        run: |
+          HAS_TABLE=$(echo "$CHECK_OUTPUT" | jq -r '.[0].results[] | select(.name == "triggers") | .name')
+          if [ -n "$HAS_TABLE" ]; then
+            echo "already_applied=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "already_applied=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Already applied -- nothing to do
+        if: steps.decide.outputs.already_applied == 'true'
+        run: echo "triggers already exists -- migration 016 was already applied, skipping."
+
+      - name: Apply migrations/016_add_triggers.sql
+        if: steps.decide.outputs.already_applied == 'false'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: d1 execute neurocasper-db --remote --file=./migrations/016_add_triggers.sql
+
+      - name: Confirm the new table is there
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: d1 execute neurocasper-db --remote --command "PRAGMA table_info(triggers)"
