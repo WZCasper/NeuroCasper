@@ -99,7 +99,33 @@ export interface ChannelRow {
    * default" -- see that constant's own comment for why there isn't a
    * confirmed one yet for current titles. */
   cod_title_code: string | null;
+  /** Hour (0-23), Moscow time, this channel's daily CoD summary sends at.
+   * NULL means "use DEFAULT_COD_SUMMARY_HOUR_MSK (23)" -- see
+   * resolveCodSummaryHourMsk in src/scheduled-cod-summary.ts. */
+  cod_summary_hour_msk: number | null;
+  /** Moscow calendar date (YYYY-MM-DD) the summary last actually sent for
+   * this channel, or NULL if never. Guards against a double-send if the
+   * hourly cron fires more than once within the matching hour. */
+  cod_summary_last_sent_date: string | null;
   created_at: string;
+}
+
+/** 'exact' -- the whole message must equal the trigger text. 'contains' --
+ * the trigger text must appear as a standalone word/phrase somewhere in
+ * the message. See messageContainsTriggerWord in src/lib/triggers.ts. */
+export type TriggerMatchMode = "exact" | "contains";
+
+/** One word/phrase auto-reply rule for one group (see src/lib/triggers.ts,
+ * src/handlers/triggers-api.ts) -- managed by the channel's owner through
+ * a Telegram Mini App, not through the bot's own chat UI. */
+export interface TriggerRow {
+  id: number;
+  channel_id: number;
+  trigger_text: string;
+  match_mode: TriggerMatchMode;
+  response_text: string;
+  created_at: string;
+  updated_at: string;
 }
 
 /** One group member who went through the 2-question "authorization" at
@@ -249,6 +275,7 @@ export type SessionState =
   // в этот ввод), а не часть самих данных сессии Activision.
   | { step: "awaiting_cod_cookie"; data: { return_to_channel_id: number } }
   | { step: "awaiting_cod_title_code"; data: { channel_id: number } }
+  | { step: "awaiting_cod_summary_hour"; data: { channel_id: number } }
   // "📢 РЕКЛАМА" -- доступно только isSuperAdminUsername (см.
   // src/lib/super-admins.ts), никак не привязано к channel_id/owner. Пять
   // шагов подряд: content (текст/фото) -> target (кому) -> timing (когда)

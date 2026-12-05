@@ -22,6 +22,8 @@ import type {
   SocialAccountRow,
   SocialAccountWithStreamer,
   StreamerRow,
+  TriggerMatchMode,
+  TriggerRow,
   UserRow,
 } from "./types.js";
 import { IDLE_SESSION } from "./types.js";
@@ -63,6 +65,21 @@ export async function getOrCreateUser(
 
 export async function getUserById(env: Env, id: number): Promise<UserRow | null> {
   const row = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(id).first<UserRow>();
+  return row ?? null;
+}
+
+/** Read-only lookup, unlike getOrCreateUser above -- used by the triggers
+ * Mini App API (src/handlers/triggers-api.ts), which authenticates a
+ * request via its validated Telegram initData (see
+ * src/lib/telegram-webapp-auth.ts) rather than through the bot's own
+ * ctx.dbUser middleware (src/bot.ts). Returns null rather than creating a
+ * row for an unknown id -- by the time someone can open the Mini App at
+ * all (a bot button, see buildTriggersSettingsView), they have already
+ * talked to the bot at least once (e.g. /start), so a real visitor always
+ * already has a row; null here means the initData, while cryptographically
+ * genuine, names a Telegram user this bot has simply never seen. */
+export async function getUserByTelegramId(env: Env, telegramUserId: number): Promise<UserRow | null> {
+  const row = await env.DB.prepare("SELECT * FROM users WHERE telegram_user_id = ?").bind(telegramUserId).first<UserRow>();
   return row ?? null;
 }
 
@@ -1005,6 +1022,31 @@ export async function updateChannelCodTitleCode(
   return getChannelById(env, channelId);
 }
 
+/** Sets the per-chat hour (0-23, Moscow time) the daily CoD summary sends
+ * at (see ChannelRow.cod_summary_hour_msk's own comment); null goes back
+ * to DEFAULT_COD_SUMMARY_HOUR_MSK (23) in src/scheduled-cod-summary.ts.
+ * Returns the updated row. */
+export async function updateChannelCodSummaryHour(
+  env: Env,
+  channelId: number,
+  hourMsk: number | null,
+): Promise<ChannelRow | null> {
+  await env.DB.prepare("UPDATE channels SET cod_summary_hour_msk = ? WHERE id = ?").bind(hourMsk, channelId).run();
+  return getChannelById(env, channelId);
+}
+
+/** Records that the summary was just sent for this channel today (Moscow
+ * calendar date) -- src/scheduled-cod-summary.ts's own guard against
+ * sending twice if the hourly cron fires more than once within the same
+ * matching hour. Called only after a successful sendMessage, never before. */
+export async function updateChannelCodSummaryLastSentDate(
+  env: Env,
+  channelId: number,
+  moscowDate: string,
+): Promise<void> {
+  await env.DB.prepare("UPDATE channels SET cod_summary_last_sent_date = ? WHERE id = ?").bind(moscowDate, channelId).run();
+}
+
 /** One member's "authorization" (display name + Activision tag) for one
  * chat, or null if that Telegram user hasn't gone through it in this chat. */
 export async function getCodAuthorization(
@@ -1162,4 +1204,68 @@ export async function deleteCodOnboardingProgress(env: Env, channelId: number, t
 export async function listChannelsWithCodSummaryEnabled(env: Env): Promise<ChannelRow[]> {
   const { results } = await env.DB.prepare("SELECT * FROM channels WHERE cod_summary_enabled = 1 ORDER BY id ASC").all<ChannelRow>();
   return results ?? [];
+}
+
+// ---------------------------------------------------------------------------
+// triggers (словесные триггеры, см. schema.sql / src/lib/triggers.ts)
+// ---------------------------------------------------------------------------
+
+/** Every trigger for one chat, oldest-first -- both what the Mini App list
+ * screen shows (src/handlers/triggers-api.ts) and the order
+ * findMatchingTrigger (src/lib/triggers.ts) checks them in, so the
+ * first-created matching trigger is always the one that answers when more
+ * than one would otherwise match the same message. */
+export async function listTriggersByChannel(env: Env, channelId: number): Promise<TriggerRow[]> {
+  const { results } = await env.DB.prepare("SELECT * FROM triggers WHERE channel_id = ? ORDER BY created_at ASC, id ASC")
+    .bind(channelId)
+    .all<TriggerRow>();
+  return results ?? [];
+}
+
+export async function getTriggerById(env: Env, id: number): Promise<TriggerRow | null> {
+  const row = await env.DB.prepare("SELECT * FROM triggers WHERE id = ?").bind(id).first<TriggerRow>();
+  return row ?? null;
+}
+
+export async function createTrigger(
+  env: Env,
+  channelId: number,
+  triggerText: string,
+  matchMode: TriggerMatchMode,
+  responseText: string,
+): Promise<TriggerRow> {
+  const row = await env.DB.prepare(
+    `INSERT INTO triggers (channel_id, trigger_text, match_mode, response_text)
+     VALUES (?, ?, ?, ?)
+     RETURNING *`,
+  )
+    .bind(channelId, triggerText, matchMode, responseText)
+    .first<TriggerRow>();
+  if (!row) throw new Error(`createTrigger: INSERT ... RETURNING produced no row (channel ${channelId})`);
+  return row;
+}
+
+/** `patch` only overwrites the fields it includes, same convention as
+ * upsertActivisionSession above -- e.g. editing just the response text
+ * doesn't require re-sending the trigger text/match mode untouched. */
+export async function updateTrigger(
+  env: Env,
+  id: number,
+  patch: { trigger_text?: string; match_mode?: TriggerMatchMode; response_text?: string },
+): Promise<TriggerRow | null> {
+  const current = await getTriggerById(env, id);
+  if (!current) return null;
+  const triggerText = patch.trigger_text ?? current.trigger_text;
+  const matchMode = patch.match_mode ?? current.match_mode;
+  const responseText = patch.response_text ?? current.response_text;
+  await env.DB.prepare(
+    `UPDATE triggers SET trigger_text = ?, match_mode = ?, response_text = ?, updated_at = datetime('now') WHERE id = ?`,
+  )
+    .bind(triggerText, matchMode, responseText, id)
+    .run();
+  return getTriggerById(env, id);
+}
+
+export async function deleteTrigger(env: Env, id: number): Promise<void> {
+  await env.DB.prepare("DELETE FROM triggers WHERE id = ?").bind(id).run();
 }

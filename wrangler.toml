@@ -26,10 +26,13 @@ WORKER_URL = "https://neurocasper.webtkachdenis.workers.dev"
 # platform as the Worker and keep much tighter to schedule.
 [triggers]
 # "*/5 * * * *" -- проверка новых стримов (src/scheduled.ts), как и
-# раньше. "0 8 * * *" -- ежедневная сводка по играм Call of Duty
-# (src/scheduled-cod-summary.ts), в 08:00 UTC каждый день. index.ts's
-# scheduled() различает их по event.cron.
-crons = ["*/5 * * * *", "0 8 * * *"]
+# раньше. "0 * * * *" -- КАЖДЫЙ час (не раз в день, как было раньше: "0 8
+# * * *") проверка, для каких каналов сейчас наступил ИХ СОБСТВЕННЫЙ
+# настроенный час отправки ежедневной сводки Call of Duty
+# (src/scheduled-cod-summary.ts, channels.cod_summary_hour_msk, по
+# умолчанию 23:00 МСК) -- см. migrations/015_add_cod_summary_schedule.sql.
+# index.ts's scheduled() различает два триггера по event.cron.
+crons = ["*/5 * * * *", "0 * * * *"]
 
 # Secrets (BOT_TOKEN, WEBHOOK_SECRET, and optionally YOUTUBE_API_KEY) are
 # set on this Worker directly in the Cloudflare dashboard -> Settings ->

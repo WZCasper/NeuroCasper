@@ -235,6 +235,8 @@ npx wrangler d1 execute neurocasper-db --remote --file=./migrations/009_add_anti
 npx wrangler d1 execute neurocasper-db --remote --file=./migrations/010_add_url_blacklist.sql
 npx wrangler d1 execute neurocasper-db --remote --file=./migrations/011_add_hide_service_messages.sql
 npx wrangler d1 execute neurocasper-db --remote --file=./migrations/012_add_cod_integration.sql
+npx wrangler d1 execute neurocasper-db --remote --file=./migrations/015_add_cod_summary_schedule.sql
+npx wrangler d1 execute neurocasper-db --remote --file=./migrations/016_add_triggers.sql
 ```
 
 (сначала без `--remote` — против локальной базы; каждая из них использует
@@ -253,7 +255,8 @@ npx wrangler d1 execute neurocasper-db --remote --file=./migrations/012_add_cod_
 порядок их создания, а не номер файла миграции, который он запускает),
 `9-migrate-welcome-delete-after.yml`, `7-migrate-leave-message.yml`,
 `8-migrate-antilink.yml`, `10-migrate-url-blacklist.yml`,
-`11-migrate-hide-service-messages.yml` и `12-migrate-cod-integration.yml`.
+`11-migrate-hide-service-messages.yml`, `12-migrate-cod-integration.yml`,
+`15-migrate-cod-summary-schedule.yml` и `16-migrate-triggers.yml`.
 Все они сами проверяют, применена ли уже соответствующая миграция, и
 ничего не ломают при повторном запуске.
 
@@ -613,6 +616,36 @@ npx wrangler d1 execute neurocasper-db --remote --file=./migrations/012_add_cod_
   - Сама «авторизация» (имя + тег Activision) сохраняется НАВСЕГДА, как и
     было явно запрошено — это просто текстовые поля, не зависящие от того,
     работает ли сейчас получение статистики вообще.
+  - **Время отправки — своё для каждой группы**, а не одно общее на всех
+    (раньше было именно так — одно время сразу для всех каналов): владелец
+    задаёт час по московскому времени через `/settings` → канал → «🎮 Call
+    of Duty» → «🕐 Время отправки». По умолчанию — 23:00 МСК. См.
+    `migrations/015_add_cod_summary_schedule.sql`.
+
+## Триггеры
+
+Владелец каждой группы может задать свои словесные триггеры — пары «слово
+или фраза → ответ бота». Срабатывают независимо от любых других функций
+(АнтиСсылка, модерация и т.д. продолжают работать на том же сообщении как
+обычно). Два режима на триггер:
+
+- **Точное совпадение** — срабатывает, только если всё сообщение в точности
+  равно заданному тексту (без учёта регистра).
+- **Содержит слово** — срабатывает, если заданное слово/фраза встречается
+  где-то в сообщении как отдельное слово (а не как часть другого слова —
+  триггер «при» не сработает внутри «привет»).
+
+Если сообщению подходит сразу несколько триггеров, отвечает только первый
+из них (по порядку создания) — не вся пачка подряд.
+
+Управление — не через кнопки в чате (их неудобно уместить для
+произвольного числа строк с двумя текстовыми полями и переключателем на
+каждую), а через отдельное окно Telegram Mini App:
+`/settings` → канал → «🔤 Триггеры» → «📝 Открыть редактор триггеров».
+Открыть его может только владелец этой конкретной группы (той же модели
+доступа, что и у остальных настроек канала) — Mini App подтверждает личность
+через подписанную Telegram `initData` (см. `src/lib/telegram-webapp-auth.ts`),
+а не просто верит параметрам в адресной строке.
 
 ## Использование бота
 

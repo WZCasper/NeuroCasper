@@ -1,7 +1,14 @@
 // Ежедневная сводка по играм Call of Duty для каждой группы с
 // cod_summary_enabled -- вызывается из src/index.ts's scheduled() по
-// cron-триггеру "0 8 * * *" (см. wrangler.toml), отдельно от
-// */5-минутного триггера проверки стримов (src/scheduled.ts).
+// cron-триггеру "0 * * * *" (КАЖДЫЙ час, см. wrangler.toml), отдельно от
+// */5-минутного триггера проверки стримов (src/scheduled.ts). Раньше это
+// было одно общее время (08:00 UTC) сразу для всех каналов; теперь у
+// каждого канала своё время по московскому времени
+// (channel.cod_summary_hour_msk, см. миграцию 015) -- этот файл поэтому
+// на каждый часовой тик фильтрует каналы до тех, чей час совпал с текущим
+// московским часом (см. isMoscowHourMatch/getCurrentMoscowDateString
+// ниже), и помечает отправленные через cod_summary_last_sent_date, чтобы
+// не отправить дважды, если тик придёт повторно в пределах того же часа.
 //
 // ЧЕСТНО (см. обсуждение с владельцем бота, зафиксированное в коде
 // src/lib/cod-client.ts/cod-session.ts): точный код игры (title) для
@@ -17,8 +24,9 @@ import {
   getActivisionSession,
   listChannelsWithCodSummaryEnabled,
   listCodAuthorizationsByChannel,
+  updateChannelCodSummaryLastSentDate,
 } from "./db.js";
-import { CodApiError, fetchWarzoneProfile, resolveCodTitleCode, type CodSession } from "./lib/cod-client.js";
+import { CodApiError, fetchWarzoneProfile, resolveCodSummaryHourMsk, resolveCodTitleCode, type CodSession } from "./lib/cod-client.js";
 import { extractLifetimeStats, formatDailySummaryMessage, formatMemberFailureLine, formatMemberStatsLine } from "./lib/cod-summary-formatting.js";
 import { resolveCodSession } from "./lib/cod-session.js";
 import { runWithConcurrency, DEFAULT_CONCURRENCY } from "./lib/concurrency.js";
@@ -48,6 +56,26 @@ async function buildOneMemberLine(session: CodSession, titleCode: string, member
     console.error(`Unexpected error fetching stats for ${member.activision_tag} (channel ${member.channel_id}):`, err);
     return formatMemberFailureLine(member.display_name, member.activision_tag, "unexpected_response");
   }
+}
+
+/** Московское время -- ФИКСИРОВАННЫЙ UTC+3 круглый год (Россия отменила
+ * переход на летнее/зимнее время в 2014 году), поэтому для часа/даты
+ * достаточно сдвинуть таймстамп на 3 часа вперёд и читать UTC-поля уже у
+ * сдвинутого Date -- без Intl и часовых поясов с их отдельными вопросами
+ * доступности данных в окружении Workers. */
+function shiftToMoscowTime(date: Date): Date {
+  return new Date(date.getTime() + 3 * 60 * 60 * 1000);
+}
+
+function getCurrentMoscowHour(now: Date): number {
+  return shiftToMoscowTime(now).getUTCHours();
+}
+
+/** YYYY-MM-DD по московскому календарю -- используется и для сравнения с
+ * channel.cod_summary_last_sent_date, и для записи туда же сразу после
+ * того, как эта группа обработана на сегодня. */
+function getCurrentMoscowDateString(now: Date): string {
+  return shiftToMoscowTime(now).toISOString().slice(0, 10);
 }
 
 /** Собирает и отправляет сводку для ОДНОГО канала -- пропускает канал
@@ -91,11 +119,25 @@ export async function runDailyCodSummary(env: Env): Promise<void> {
     return;
   }
 
-  const channels = await listChannelsWithCodSummaryEnabled(env);
+  const allEnabledChannels = await listChannelsWithCodSummaryEnabled(env);
+  if (allEnabledChannels.length === 0) return;
+
+  const now = new Date();
+  const currentHour = getCurrentMoscowHour(now);
+  const currentDate = getCurrentMoscowDateString(now);
+
+  // Только каналы, чей настроенный час (или DEFAULT_COD_SUMMARY_HOUR_MSK,
+  // если владелец его не менял) совпал с ТЕКУЩИМ московским часом, и
+  // которым сегодня ещё не отправляли -- остальные здесь молча
+  // пропускаются: cron (теперь часовой, не единственный на весь день —
+  // см. header-комментарий файла) вернётся к ним в их собственный час.
+  const channels = allEnabledChannels.filter(
+    (channel) => resolveCodSummaryHourMsk(channel.cod_summary_hour_msk) === currentHour && channel.cod_summary_last_sent_date !== currentDate,
+  );
   if (channels.length === 0) return;
 
   const api = new Api(env.BOT_TOKEN);
-  console.log(`runDailyCodSummary: sending daily summary to ${channels.length} channel(s)…`);
+  console.log(`runDailyCodSummary: ${currentHour}:00 МСК — sending daily summary to ${channels.length} channel(s)…`);
 
   // Каналы -- последовательно, а не через тот же пул DEFAULT_CONCURRENCY,
   // что и участники внутри sendSummaryForChannel: участники внутри ОДНОГО
@@ -105,8 +147,10 @@ export async function runDailyCodSummary(env: Env): Promise<void> {
   // потолок суммарно; при обычном числе каналов для одного владельца
   // последовательный проход по ним самим не станет узким местом.
   for (const channel of channels) {
-    await sendSummaryForChannel(env, api, sessionResult.session, channel).catch((err) => {
-      console.error(`sendSummaryForChannel failed for channel ${channel.id} (chat ${channel.telegram_chat_id}):`, err);
-    });
+    await sendSummaryForChannel(env, api, sessionResult.session, channel)
+      .then(() => updateChannelCodSummaryLastSentDate(env, channel.id, currentDate))
+      .catch((err) => {
+        console.error(`sendSummaryForChannel failed for channel ${channel.id} (chat ${channel.telegram_chat_id}):`, err);
+      });
   }
 }

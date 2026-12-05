@@ -137,6 +137,21 @@ export function resolveCodTitleCode(override: string | null): string {
   return trimmed ? trimmed : DEFAULT_COD_TITLE_CODE;
 }
 
+/** Час по умолчанию (московское время), в который отправляется ежедневная
+ * сводка, если владелец группы ещё не выбрал свой через /settings -> эта
+ * группа -> «🎮 Call of Duty» -> «🕐 Время отправки (МСК)». Запрошенное
+ * значение -- "23 часа ровно". Раньше (до per-channel настройки) это было
+ * одно общее cron-время 08:00 UTC для всех групп сразу -- см.
+ * migrations/015_add_cod_summary_schedule.sql. */
+export const DEFAULT_COD_SUMMARY_HOUR_MSK = 23;
+
+/** Какой час реально использовать для этого чата: явно заданный
+ * channels.cod_summary_hour_msk, иначе DEFAULT_COD_SUMMARY_HOUR_MSK. Та же
+ * схема, что у resolveCodTitleCode чуть выше. */
+export function resolveCodSummaryHourMsk(override: number | null): number {
+  return override === null || override === undefined ? DEFAULT_COD_SUMMARY_HOUR_MSK : override;
+}
+
 /** URL запроса сводной статистики одного игрока по Warzone (mode=wz) --
  * именно тот путь, что просил владелец ("Warzone / ... / Warzone").
  * Чистая функция (строит строку, не делает запрос) -- так URL можно

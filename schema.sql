@@ -134,6 +134,23 @@ CREATE TABLE channels (
   -- проверить и при необходимости поменять здесь на подтверждённый код,
   -- когда таковой станет известен, без единой правки в самом коде бота.
   cod_title_code        TEXT,
+  -- Час (0-23) по московскому времени, в который для ЭТОЙ группы
+  -- отправляется ежедневная сводка CoD (см.
+  -- src/scheduled-cod-summary.ts) -- раньше было одно общее время
+  -- (08:00 UTC) для всех групп сразу, теперь каждый владелец задаёт своё
+  -- через /settings -> эта группа -> «🎮 Call of Duty» -> «🕐 Время
+  -- отправки (МСК)». NULL -- используется DEFAULT_COD_SUMMARY_HOUR_MSK
+  -- (23) в src/scheduled-cod-summary.ts, ровно то значение по умолчанию
+  -- («23 часа ровно»), которое было запрошено. См.
+  -- migrations/015_add_cod_summary_schedule.sql.
+  cod_summary_hour_msk  INTEGER,
+  -- Московская календарная дата (YYYY-MM-DD) последней успешно
+  -- отправленной сводки для этой группы -- защита от повторной отправки,
+  -- если cron сработает дважды в пределах одного и того же часа (сбой
+  -- Cloudflare, ручной повторный запуск и т.п.), по тому же принципу, что
+  -- и post_claims у обычных постов о стримах. NULL -- сводка для этой
+  -- группы ещё ни разу не отправлялась.
+  cod_summary_last_sent_date  TEXT,
   created_at        TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(owner_user_id, telegram_chat_id)
 );
@@ -468,3 +485,32 @@ CREATE TABLE cod_onboarding_progress (
   created_at        TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (channel_id, telegram_user_id)
 );
+
+-- Словесные триггеры: владелец задаёт пары «слово/фраза -> ответ» для
+-- своей группы через Mini App (src/handlers/triggers-api.ts,
+-- GET /webapp/triggers), бот проверяет каждое обычное текстовое
+-- сообщение в группе на совпадение (см. findMatchingTrigger в
+-- src/lib/triggers.ts) и, если нашёл, отвечает response_text. Отдельная
+-- таблица строк на канал, а не JSON-колонка в channels — владелец может
+-- задать сколько угодно триггеров, список произвольной длины плохо
+-- живёт в одной текстовой колонке (та же причина, что у antilink_whitelist
+-- вместо одной строки, см. выше).
+CREATE TABLE triggers (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_id     INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  trigger_text   TEXT NOT NULL,
+  -- 'exact'    -- всё сообщение целиком (после trim и приведения к
+  --               нижнему регистру) должно совпасть с trigger_text.
+  -- 'contains' -- trigger_text должен встретиться где-то в сообщении как
+  --               отдельное слово/фраза (см. messageContainsTriggerWord в
+  --               src/lib/triggers.ts — это НЕ простой поиск подстроки:
+  --               обычная граница слова \b в регулярных выражениях не
+  --               распознаёт кириллицу как буквы, поэтому здесь своя
+  --               проверка границ по реальным символам).
+  match_mode     TEXT NOT NULL CHECK (match_mode IN ('exact', 'contains')),
+  response_text  TEXT NOT NULL,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX idx_triggers_channel_id ON triggers(channel_id);

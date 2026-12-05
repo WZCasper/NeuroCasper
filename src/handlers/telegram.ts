@@ -29,11 +29,13 @@ import {
   listPendingAdBroadcasts,
   listSocialAccountsByStreamer,
   listStreamersByChannel,
+  listTriggersByChannel,
   setSession,
   startCodOnboarding,
   toggleChannelFlag,
   type ChannelFlag,
   updateChannelAntilinkWhitelist,
+  updateChannelCodSummaryHour,
   updateChannelCodTitleCode,
   updateChannelLeaveTemplate,
   updateChannelSpamPhrases,
@@ -57,7 +59,8 @@ import { bioLooksLikeSpam, escapeHtml, isMemberStatus } from "../lib/chat-member
 import { buildBotDeletePermissionWarning, toggleConfirmationText } from "../lib/moderation-permissions.js";
 import { isJoinOrLeaveServiceMessage } from "../lib/service-messages.js";
 import { isSuperAdminUsername } from "../lib/super-admins.js";
-import { resolveCodTitleCode } from "../lib/cod-client.js";
+import { findMatchingTrigger } from "../lib/triggers.js";
+import { resolveCodSummaryHourMsk, resolveCodTitleCode } from "../lib/cod-client.js";
 import {
   formatOnboardingComplete,
   INVALID_TAG_FORMAT_MESSAGE,
@@ -348,6 +351,8 @@ export function registerHandlers(bot: Bot<BotContext>, env: Env): void {
       await handleCodCookieInput(ctx, env, session.data);
     } else if (session.step === "awaiting_cod_title_code") {
       await handleCodTitleCodeInput(ctx, env, session.data);
+    } else if (session.step === "awaiting_cod_summary_hour") {
+      await handleCodSummaryHourInput(ctx, env, session.data);
     } else if (session.step === "awaiting_ad_content") {
       await handleAdContentInput(ctx, env);
     } else if (session.step === "awaiting_ad_schedule_time") {
@@ -462,6 +467,21 @@ async function handleGroupMessage(ctx: BotContext, env: Env): Promise<void> {
   if (message.text) {
     const handled = await handleCodOnboardingAnswer(ctx, env, channel.id, ctx.from.id, message.text);
     if (handled) return;
+  }
+
+  // Словесные триггеры (см. schema.sql / src/lib/triggers.ts) -- НЕЗАВИСИМАЯ
+  // проверка, не return'ится дальше: сработавший триггер не отменяет и не
+  // заменяет собой проверку АнтиСсылки/чёрного списка ниже на этом же
+  // сообщении (у сообщения может одновременно быть и триггерное слово, и
+  // запрещённая ссылка -- это два никак не связанных друг с другом правила).
+  if (message.text) {
+    const triggers = await listTriggersByChannel(env, channel.id);
+    const matched = findMatchingTrigger(message.text, triggers);
+    if (matched) {
+      await ctx.reply(matched.response_text, { reply_parameters: { message_id: message.message_id } }).catch((err) => {
+        console.error(`sendMessage (триггер ${matched.id}) не удался в чате ${chat.id}:`, err);
+      });
+    }
   }
 
   // Скрытие служебного сообщения Telegram «X вступил(а) в группу» / «X
@@ -1304,6 +1324,15 @@ async function handleSettingsCallback(ctx: BotContext, env: Env, rest: string[])
     return;
   }
 
+  if (action === "trg" && rest[1]) {
+    const channel = await getOwnedChannel(ctx, env, Number(rest[1]));
+    if (channel) {
+      const triggers = await listTriggersByChannel(env, channel.id);
+      await editScreen(ctx, buildTriggersSettingsView(env, channel, triggers.length));
+    }
+    return;
+  }
+
   if (action === "pin" && rest[1]) {
     const channel = await toggleChannelFlag(env, Number(rest[1]), "auto_pin");
     if (channel) {
@@ -1460,6 +1489,8 @@ async function renderChannelSettings(ctx: BotContext, env: Env, channel: Channel
     .text("👥 Модерация группы", `set:mod:${channel.id}`)
     .row()
     .text("🎮 Call of Duty", `set:cod:${channel.id}`)
+    .row()
+    .text("🔤 Триггеры", `set:trg:${channel.id}`)
     .row()
     .text("🗑 Удалить группу из бота", `set:delc:${channel.id}`)
     .row()
@@ -1895,6 +1926,7 @@ const COD_ACTIONS = new Set([
   "codtg", // daily summary: on/off
   "codck", // set/update the bot's Activision cookie
   "codtt", // edit the per-channel title-code override
+  "codht", // edit the per-channel summary send hour (Moscow time)
 ]);
 
 interface View {
@@ -2155,6 +2187,7 @@ function buildModerationView(channel: ChannelRow, canDeleteMessages: boolean | n
  * впечатление, будто у каждого канала своя отдельная Activision-сессия. */
 function buildCodSettingsView(channel: ChannelRow, activisionConfigured: boolean, authorizedCount: number): View {
   const titleCode = resolveCodTitleCode(channel.cod_title_code);
+  const summaryHour = resolveCodSummaryHourMsk(channel.cod_summary_hour_msk);
 
   // Три шага настройки показаны по порядку, каждый со своей меткой
   // "✅ готово" / "☐ ещё нет" — владельцу сразу видно, на каком шаге он
@@ -2165,7 +2198,9 @@ function buildCodSettingsView(channel: ChannelRow, activisionConfigured: boolean
 
   const text =
     `🎮 Call of Duty: ${channel.title ?? channel.telegram_chat_id}\n\n` +
-    "Что это: раз в день (08:00 UTC) бот присылает в эту группу сводку по играм каждого авторизованного участника. " +
+    `Что это: раз в день, в ${summaryHour}:00 по московскому времени для ЭТОЙ группы ` +
+    "(своё время для каждой группы — см. кнопку «🕐 Время отправки» ниже, по умолчанию 23:00), " +
+    "бот присылает в эту группу сводку по играм каждого авторизованного участника. " +
     "Чтобы это заработало, нужно пройти 3 шага по порядку — ниже видно, какой уже сделан.\n\n" +
     `${stepMark(step1Done)} Шаг 1 — служебный Activision-аккаунт бота.\n` +
     `Статус: ${activisionConfigured ? "настроен" : "НЕ настроен"}. ` +
@@ -2196,9 +2231,36 @@ function buildCodSettingsView(channel: ChannelRow, activisionConfigured: boolean
     .row()
     .text("✏️ Изменить код игры (title)", `set:codtt:${channel.id}`)
     .row()
+    .text(`🕐 Время отправки: ${summaryHour}:00 МСК`, `set:codht:${channel.id}`)
+    .row()
     .text("⬅ Назад", `set:ch:${channel.id}`)
     .row()
     .text("🏠 Меню", "set:menu");
+  return { text, kb };
+}
+
+/** В отличие от buildCodSettingsView/buildModerationView выше, сам список
+ * триггеров и его редактирование -- НЕ инлайн-кнопки в чате, а отдельный
+ * Mini App (src/handlers/triggers-api.ts): произвольное число строк с
+ * двумя текстовыми полями и переключателем режима на каждую неудобно
+ * умещать в callback_data (лимит Telegram -- 64 байта) и инлайн-клавиатуру
+ * вообще. Этот экран в чате -- только счётчик и кнопка, которая открывает
+ * Mini App уже для конкретного channel.id (ссылка несёт channel_id/
+ * channel_title параметрами запроса -- см. саму страницу), а не общий
+ * вход с выбором группы внутри. */
+function buildTriggersSettingsView(env: Env, channel: ChannelRow, triggerCount: number): View {
+  const text =
+    `🔤 Триггеры: ${channel.title ?? channel.telegram_chat_id}\n\n` +
+    "Бот отвечает заданным текстом на сообщения в группе, содержащие нужное слово/фразу (или в точности равные ей). " +
+    `Сейчас настроено триггеров: ${triggerCount}.\n\n` +
+    "Само добавление/редактирование — в отдельном окне ниже, список текстом в чат не поместился бы удобно.";
+
+  const kb = new InlineKeyboard();
+  if (env.WORKER_URL) {
+    const url = `${env.WORKER_URL}/webapp/triggers?channel_id=${channel.id}&channel_title=${encodeURIComponent(channel.title ?? String(channel.telegram_chat_id))}`;
+    kb.webApp("📝 Открыть редактор триггеров", url).row();
+  }
+  kb.text("⬅ Назад", `set:ch:${channel.id}`).row().text("🏠 Меню", "set:menu");
   return { text, kb };
 }
 
@@ -2664,6 +2726,17 @@ async function handleCodCallback(ctx: BotContext, env: Env, action: string, rest
       });
       return;
     }
+    case "codht": {
+      await setSession(env, ctx.dbUser.id, { step: "awaiting_cod_summary_hour", data: { channel_id: channel.id } });
+      await editScreen(ctx, {
+        text:
+          `Текущее время отправки: ${resolveCodSummaryHourMsk(channel.cod_summary_hour_msk)}:00 по московскому времени.\n\n` +
+          "Пришлите одним сообщением час от 0 до 23 (например: 23 — это и есть значение по умолчанию). " +
+          "Минуты не настраиваются — сводка отправляется ровно в начале указанного часа.",
+        kb: new InlineKeyboard().text("Отмена", `set:cod:${channel.id}`),
+      });
+      return;
+    }
   }
 }
 
@@ -2936,4 +3009,32 @@ async function handleCodTitleCodeInput(ctx: BotContext, env: Env, data: { channe
   ]);
   const view = buildCodSettingsView(updated ?? channel, Boolean(session?.cookie_value?.trim()), authorized.length);
   await ctx.reply(`✅ Код игры обновлён.\n\n${view.text}`, { reply_markup: view.kb });
+}
+
+async function handleCodSummaryHourInput(ctx: BotContext, env: Env, data: { channel_id: number }): Promise<void> {
+  const raw = ctx.message?.text;
+  if (!raw) return;
+
+  const channel = await getOwnedChannel(ctx, env, data.channel_id);
+  if (!channel) {
+    await setSession(env, ctx.dbUser.id, IDLE_SESSION);
+    await ctx.reply("Этот чат не найден в ваших настройках (возможно, бота уже убрали из группы). Начните с /settings.");
+    return;
+  }
+
+  const trimmed = raw.trim();
+  const hour = Number(trimmed);
+  if (!/^\d{1,2}$/.test(trimmed) || !Number.isInteger(hour) || hour < 0 || hour > 23) {
+    await ctx.reply("Нужно целое число от 0 до 23 (час по московскому времени). Попробуйте ещё раз, или нажмите «Отмена».");
+    return; // остаёмся в режиме ввода
+  }
+
+  await setSession(env, ctx.dbUser.id, IDLE_SESSION);
+  const updated = await updateChannelCodSummaryHour(env, channel.id, hour);
+  const [session, authorized] = await Promise.all([
+    getActivisionSession(env),
+    listCodAuthorizationsByChannel(env, (updated ?? channel).id),
+  ]);
+  const view = buildCodSettingsView(updated ?? channel, Boolean(session?.cookie_value?.trim()), authorized.length);
+  await ctx.reply(`✅ Время отправки обновлено: ${hour}:00 МСК.\n\n${view.text}`, { reply_markup: view.kb });
 }
