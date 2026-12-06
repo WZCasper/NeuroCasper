@@ -236,6 +236,34 @@ export async function checkIsCurrentlyLive(videoId: string | null, apiKey: strin
   }
 }
 
+/** Is this already-known videoId a YouTube Short, as opposed to a regular
+ * (long-form) upload? No official, documented API field says so directly
+ * (videos.list's snippet/contentDetails has nothing named "short" --
+ * duration alone stopped being a reliable proxy once YouTube raised the
+ * Shorts length cap to 3 minutes in late 2024, so a regular upload just
+ * under that length would be misread as a Short). The same kind of
+ * redirect-based trick already used by checkChannelLiveNowViaScraping
+ * above turns out to work here too, and is well-documented independently
+ * of this project (e.g. Stack Overflow 71194751): youtube.com/shorts/{id}
+ * serves the Shorts UI directly (stays on that path, no redirect) for an
+ * ACTUAL Short, but 303-redirects to youtube.com/watch?v={id} for any
+ * other videoId, since there is no Shorts-formatted content to show there.
+ * A HEAD request is enough -- only the final URL after following the
+ * redirect matters, never the response body. */
+export async function checkIsShort(videoId: string): Promise<boolean> {
+  try {
+    const res = await fetch(`https://www.youtube.com/shorts/${encodeURIComponent(videoId)}`, {
+      method: "HEAD",
+      redirect: "follow",
+    });
+    if (!res.ok) return false; // couldn't tell either way -- default to "not a Short" (-> the existing 'video' behavior)
+    return new URL(res.url).pathname.startsWith("/shorts/");
+  } catch (err) {
+    console.error(`YouTube Shorts check failed for video ${videoId}:`, err);
+    return false;
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

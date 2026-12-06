@@ -48,8 +48,10 @@ function buildCaption(channel: ChannelRow, kind: PostKind, streamerName: string,
   const header =
     kind === "live"
       ? `\u{1F534} ${streamerName} начал трансляцию!`
-      : `\u{1F3AC} Новое видео от ${streamerName}!`;
-  const template = kind === "live" ? channel.message_template : channel.video_message_template;
+      : kind === "short"
+        ? `\u{1FA73} Новый Shorts от ${streamerName}!`
+        : `\u{1F3AC} Новое видео от ${streamerName}!`;
+  const template = kind === "live" ? channel.message_template : kind === "short" ? channel.shorts_message_template : channel.video_message_template;
   // platform/game/link are always "" -- there's no reliable source for them:
   // neither YouTube's nor TikTok's APIs expose a per-stream "current game"
   // the way Twitch's does (and Twitch itself isn't tracked -- see README,

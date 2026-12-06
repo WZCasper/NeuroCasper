@@ -1,7 +1,7 @@
 # NeuroCasper
 
 Telegram-бот, который следит за стримерами на YouTube/TikTok/Kick и
-присылает уведомление «в эфире» или «новое видео» в Telegram-канал или
+присылает уведомление «в эфире», «новое видео» или «новый Shorts» в Telegram-канал или
 группу — с кнопкой на каждую платформу, объединяя в одно сообщение, если
 стример в эфире сразу на нескольких отслеживаемых платформах. У каждого
 стримера также могут быть статичные ссылки (Twitch, Discord, второй канал —
@@ -237,6 +237,7 @@ npx wrangler d1 execute neurocasper-db --remote --file=./migrations/011_add_hide
 npx wrangler d1 execute neurocasper-db --remote --file=./migrations/012_add_cod_integration.sql
 npx wrangler d1 execute neurocasper-db --remote --file=./migrations/015_add_cod_summary_schedule.sql
 npx wrangler d1 execute neurocasper-db --remote --file=./migrations/016_add_triggers.sql
+npx wrangler d1 execute neurocasper-db --remote --file=./migrations/017_add_shorts_message_template.sql
 ```
 
 (сначала без `--remote` — против локальной базы; каждая из них использует
@@ -256,7 +257,8 @@ npx wrangler d1 execute neurocasper-db --remote --file=./migrations/016_add_trig
 `9-migrate-welcome-delete-after.yml`, `7-migrate-leave-message.yml`,
 `8-migrate-antilink.yml`, `10-migrate-url-blacklist.yml`,
 `11-migrate-hide-service-messages.yml`, `12-migrate-cod-integration.yml`,
-`15-migrate-cod-summary-schedule.yml` и `16-migrate-triggers.yml`.
+`15-migrate-cod-summary-schedule.yml`, `16-migrate-triggers.yml` и
+`17-migrate-shorts-message-template.yml`.
 Все они сами проверяют, применена ли уже соответствующая миграция, и
 ничего не ломают при повторном запуске.
 
@@ -323,6 +325,22 @@ npx wrangler d1 execute neurocasper-db --remote --file=./migrations/016_add_trig
   потребителями квоты, или очень большое число каналов на коротком
   интервале крона всё же могут его исчерпать — тогда до сброса квоты (раз
   в сутки) используется запасной путь.
+- **Определение Shorts (`checkIsShort`, `src/lib/youtube.ts`) — тоже
+  необъявленное поведение YouTube, не официальный флаг.** У Data API
+  v3 нет поля вроде «это Shorts» (длительность видео такой приметой тоже
+  больше не служит — с конца 2024 года потолок длины Shorts подняли до 3
+  минут, так что обычное короткое видео легко перепутать с Shorts по одной
+  длительности). Используется тот же приём, что уже независимо
+  задокументирован (например, на StackOverflow, вопрос 71194751): адрес
+  `youtube.com/shorts/{id}` для настоящего Shorts остаётся на месте (200,
+  путь так и начинается с `/shorts/`), а для обычного видео того же формата
+  редиректит на `/watch?v={id}` — в коде это читается так же, как уже
+  читался финальный URL редиректа `/channel/{id}/live` для проверки эфира
+  чуть выше, просто `HEAD`-запросом, без скачивания страницы целиком. Если
+  YouTube когда-нибудь уберёт этот редирект или поменяет его поведение —
+  Shorts начнут помечаться как обычные видео (функция по умолчанию
+  возвращает «не Shorts», если не удалось однозначно определить), а не
+  ломать всё уведомление целиком.
 - **Лишний пустой ряд в конце клавиатуры у каждого поста о стриме** —
   безвредно для отображения (Telegram просто не рисует пустой ряд), но
   реальный, подтверждённый прогоном настоящего кода дефект, который

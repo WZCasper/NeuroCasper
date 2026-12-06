@@ -29,7 +29,13 @@ import { DEFAULT_CONCURRENCY, runWithConcurrency } from "./lib/concurrency.js";
 import { closeLivePlatform, publishOrMerge } from "./lib/publish.js";
 import { StreamerSerializer } from "./lib/streamer-serializer.js";
 import { checkTiktokStatus } from "./lib/tiktok.js";
-import { checkChannelLiveNow, checkIsCurrentlyLive, checkIsCurrentlyLiveForNewContent, fetchLatestVideo } from "./lib/youtube.js";
+import {
+  checkChannelLiveNow,
+  checkIsCurrentlyLive,
+  checkIsCurrentlyLiveForNewContent,
+  checkIsShort,
+  fetchLatestVideo,
+} from "./lib/youtube.js";
 import type { Env, SocialAccountWithStreamer } from "./types.js";
 
 async function checkYoutubeAccount(
@@ -105,6 +111,11 @@ async function checkYoutubeAccount(
   if (!channel) return;
 
   const isLive = await checkIsCurrentlyLiveForNewContent(latest.videoId, env.YOUTUBE_API_KEY);
+  // Live and Shorts are mutually exclusive on YouTube (Shorts are never a
+  // live broadcast), so this check only runs once isLive has already come
+  // back false -- one fewer request on the (presumably much more common)
+  // "it's an ordinary live stream" path.
+  const isShort = !isLive && (await checkIsShort(latest.videoId));
 
   await publishOrMerge({
     env,
@@ -114,7 +125,7 @@ async function checkYoutubeAccount(
     streamerName: account.streamer_display_name,
     socialAccountId: account.id,
     platform: "youtube",
-    kind: isLive ? "live" : "video",
+    kind: isLive ? "live" : isShort ? "short" : "video",
     url: `https://www.youtube.com/watch?v=${latest.videoId}`,
     contentId: latest.videoId,
     title: latest.title,

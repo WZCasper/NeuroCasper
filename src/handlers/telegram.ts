@@ -37,6 +37,7 @@ import {
   updateChannelAntilinkWhitelist,
   updateChannelCodSummaryHour,
   updateChannelCodTitleCode,
+  updateChannelShortsTemplate,
   updateChannelLeaveTemplate,
   updateChannelSpamPhrases,
   updateChannelTemplate,
@@ -335,6 +336,8 @@ export function registerHandlers(bot: Bot<BotContext>, env: Env): void {
       await handleTemplateInput(ctx, env, session.data);
     } else if (session.step === "awaiting_video_template") {
       await handleVideoTemplateInput(ctx, env, session.data);
+    } else if (session.step === "awaiting_shorts_template") {
+      await handleShortsTemplateInput(ctx, env, session.data);
     } else if (session.step === "awaiting_welcome_template") {
       await handleWelcomeTemplateInput(ctx, env, session.data);
     } else if (session.step === "awaiting_welcome_delete_after") {
@@ -1369,6 +1372,15 @@ async function handleSettingsCallback(ctx: BotContext, env: Env, rest: string[])
     return;
   }
 
+  if (action === "stpl" && rest[1]) {
+    const channelId = Number(rest[1]);
+    await setSession(env, ctx.dbUser.id, { step: "awaiting_shorts_template", data: { channel_id: channelId } });
+    await ctx.editMessageText(
+      `Отправьте новый текст уведомления о НОВОМ SHORTS (показывается под заголовком «\u{1FA73} Новый Shorts от {streamer}!»). На уведомления о начале эфира и о новом видео это не повлияет — для них отдельные пункты.\nПлейсхолдер: {title}\n\nПо умолчанию:\n${DEFAULT_TEMPLATE}`,
+    );
+    return;
+  }
+
   if (action === "strs" && rest[1]) {
     const channel = await getChannelById(env, Number(rest[1]));
     if (channel) await renderStreamerList(ctx, env, channel);
@@ -1473,7 +1485,8 @@ async function renderChannelSettings(ctx: BotContext, env: Env, channel: Channel
     `Автооткрепление: ${channel.auto_unpin ? "вкл" : "выкл"}\n\n` +
     `Стримеры:\n${list}\n\n` +
     `Текст уведомления о начале эфира:\n${channel.message_template}\n\n` +
-    `Текст уведомления о новом видео:\n${channel.video_message_template}`;
+    `Текст уведомления о новом видео:\n${channel.video_message_template}\n\n` +
+    `Текст уведомления о новом Shorts:\n${channel.shorts_message_template}`;
 
   const kb = new InlineKeyboard()
     .text(toggleButtonLabel("Автозакрепление", Boolean(channel.auto_pin)), `set:pin:${channel.id}`)
@@ -1483,6 +1496,8 @@ async function renderChannelSettings(ctx: BotContext, env: Env, channel: Channel
     .text("Изменить текст уведомления о начале эфира", `set:tpl:${channel.id}`)
     .row()
     .text("Изменить текст уведомления о новом видео", `set:vtpl:${channel.id}`)
+    .row()
+    .text("Изменить текст уведомления о новом Shorts", `set:stpl:${channel.id}`)
     .row()
     .text("👤 Управлять стримерами", `set:strs:${channel.id}`)
     .row()
@@ -1886,6 +1901,14 @@ async function handleVideoTemplateInput(ctx: BotContext, env: Env, data: { chann
   await setSession(env, ctx.dbUser.id, IDLE_SESSION);
   await updateChannelVideoTemplate(env, data.channel_id, text);
   await ctx.reply("✅ Текст уведомления о новом видео обновлён.");
+}
+
+async function handleShortsTemplateInput(ctx: BotContext, env: Env, data: { channel_id: number }): Promise<void> {
+  const text = ctx.message?.text?.trim();
+  if (!text) return;
+  await setSession(env, ctx.dbUser.id, IDLE_SESSION);
+  await updateChannelShortsTemplate(env, data.channel_id, text);
+  await ctx.reply("✅ Текст уведомления о новом Shorts обновлён.");
 }
 
 // ---------------------------------------------------------------------------

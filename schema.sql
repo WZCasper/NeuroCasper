@@ -60,6 +60,11 @@ CREATE TABLE channels (
   -- per-stream "current game" data from YouTube or TikTok -- see the
   -- comment in publish.ts's buildCaption).
   video_message_template  TEXT NOT NULL DEFAULT '{title}',
+  -- Тот же принцип, что у video_message_template выше, своя отдельная
+  -- строка для нового PostKind 'short' (YouTube Shorts) -- см.
+  -- buildCaption в src/lib/publish.ts и
+  -- migrations/017_add_shorts_message_template.sql.
+  shorts_message_template  TEXT NOT NULL DEFAULT '{title}',
   auto_pin          INTEGER NOT NULL DEFAULT 1,
   auto_unpin        INTEGER NOT NULL DEFAULT 1,
   -- New-member moderation, editable per chat in /settings. NULL template /
