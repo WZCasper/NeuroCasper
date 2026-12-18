@@ -1,0 +1,92 @@
+# Run once, manually (Actions tab -> this workflow -> "Run workflow"), to
+# apply migrations/018_widen_kind_check_for_shorts.sql -- THE ACTUAL FIX
+# for Shorts notifications never going out: posts.kind and
+# post_claims.kind both had CHECK (kind IN ('live','video')), silently
+# rejecting every kind='short' row at the database level.
+#
+# This one is NOT a simple ADD COLUMN like 15/16/17 -- SQLite has no way
+# to widen a CHECK constraint except rebuilding the table, so this
+# workflow is more careful than the others:
+#   - the check step compares the LIVE CHECK-constraint text itself
+#     (sqlite_master.sql for the posts table), not just a column's
+#     presence, and skips the whole migration if 'short' is already
+#     allowed there
+#   - it prints the row counts for posts, post_platforms and post_claims
+#     both BEFORE and immediately AFTER applying the migration, specifically
+#     so a drop to zero in any of them -- the exact failure mode
+#     migrations/001_add_kick.sql's own long comment documents happening
+#     for real once already in this project's history -- is impossible to
+#     miss in the run's own log
+#
+# Safe to re-run: skips entirely if 'short' is already in the CHECK.
+#
+# Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as repo secrets
+# (same ones the other migration workflows already use).
+name: "18) Widen posts/post_claims kind CHECK to allow 'short'"
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check whether the migration is already applied
+        id: check
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: d1 execute neurocasper-db --remote --json --command "SELECT sql FROM sqlite_master WHERE type='table' AND name='posts'"
+
+      - name: Decide whether to apply it
+        id: decide
+        env:
+          CHECK_OUTPUT: ${{ steps.check.outputs.command-output }}
+        run: |
+          ALREADY=$(echo "$CHECK_OUTPUT" | jq -r '.[0].results[0].sql' | grep -c "'short'" || true)
+          if [ "$ALREADY" -gt 0 ]; then
+            echo "already_applied=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "already_applied=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Already applied -- nothing to do
+        if: steps.decide.outputs.already_applied == 'true'
+        run: echo "posts.kind's CHECK already allows 'short' -- migration 018 was already applied, skipping."
+
+      - name: Row counts BEFORE
+        if: steps.decide.outputs.already_applied == 'false'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: d1 execute neurocasper-db --remote --command "SELECT (SELECT count(*) FROM posts) AS posts, (SELECT count(*) FROM post_platforms) AS post_platforms, (SELECT count(*) FROM post_claims) AS post_claims"
+
+      - name: Apply migrations/018_widen_kind_check_for_shorts.sql
+        if: steps.decide.outputs.already_applied == 'false'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: d1 execute neurocasper-db --remote --file=./migrations/018_widen_kind_check_for_shorts.sql
+
+      - name: Row counts AFTER -- compare these to the BEFORE step above
+        if: steps.decide.outputs.already_applied == 'false'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: d1 execute neurocasper-db --remote --command "SELECT (SELECT count(*) FROM posts) AS posts, (SELECT count(*) FROM post_platforms) AS post_platforms, (SELECT count(*) FROM post_claims) AS post_claims"
+
+      - name: Confirm the CHECK constraint now allows 'short'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: d1 execute neurocasper-db --remote --command "SELECT sql FROM sqlite_master WHERE type='table' AND name IN ('posts','post_claims')"
