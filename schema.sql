@@ -241,18 +241,19 @@ CREATE TABLE extra_links (
   created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- One posted Telegram message representing a streamer's "live now" session
--- or "new video" announcement. `kind` decides how it can be merged: a
--- 'live' post stays open for merging for as long as is_open=1 (i.e. for as
--- long as at least one monitored platform under it is still live); a
--- 'video' post is only open for merging for a short time window after
--- creation (see VIDEO_POST_MERGE_WINDOW_MINUTES in src/db.ts /
--- scripts/lib/db.ts), since uploads don't have a natural "end" event.
+-- One posted Telegram message representing a streamer's "live now" session,
+-- "new video", or "new Shorts" announcement. `kind` decides how it can be
+-- merged: a 'live' post stays open for merging for as long as is_open=1
+-- (i.e. for as long as at least one monitored platform under it is still
+-- live); 'video' and 'short' posts are only open for merging for a short
+-- time window after creation (see VIDEO_POST_MERGE_WINDOW_MINUTES in
+-- src/db.ts / scripts/lib/db.ts), since uploads don't have a natural "end"
+-- event.
 CREATE TABLE posts (
   id                   INTEGER PRIMARY KEY AUTOINCREMENT,
   streamer_id          INTEGER NOT NULL REFERENCES streamers(id) ON DELETE CASCADE,
   channel_id           INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
-  kind                 TEXT NOT NULL CHECK (kind IN ('live','video')),
+  kind                 TEXT NOT NULL CHECK (kind IN ('live','video','short')),
   telegram_chat_id     INTEGER NOT NULL,
   telegram_message_id  INTEGER NOT NULL,
   is_open              INTEGER NOT NULL DEFAULT 1,
@@ -304,7 +305,7 @@ CREATE TABLE post_platforms (
 -- POST_CLAIM_STALE_AFTER_SECONDS (src/db.ts) as abandoned and steals it.
 CREATE TABLE post_claims (
   streamer_id  INTEGER NOT NULL REFERENCES streamers(id) ON DELETE CASCADE,
-  kind         TEXT NOT NULL CHECK (kind IN ('live','video')),
+  kind         TEXT NOT NULL CHECK (kind IN ('live','video','short')),
   claimed_at   TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (streamer_id, kind)
 );

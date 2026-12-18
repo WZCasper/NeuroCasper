@@ -238,6 +238,7 @@ npx wrangler d1 execute neurocasper-db --remote --file=./migrations/012_add_cod_
 npx wrangler d1 execute neurocasper-db --remote --file=./migrations/015_add_cod_summary_schedule.sql
 npx wrangler d1 execute neurocasper-db --remote --file=./migrations/016_add_triggers.sql
 npx wrangler d1 execute neurocasper-db --remote --file=./migrations/017_add_shorts_message_template.sql
+npx wrangler d1 execute neurocasper-db --remote --file=./migrations/018_widen_kind_check_for_shorts.sql
 ```
 
 (сначала без `--remote` — против локальной базы; каждая из них использует
@@ -258,7 +259,8 @@ npx wrangler d1 execute neurocasper-db --remote --file=./migrations/017_add_shor
 `8-migrate-antilink.yml`, `10-migrate-url-blacklist.yml`,
 `11-migrate-hide-service-messages.yml`, `12-migrate-cod-integration.yml`,
 `15-migrate-cod-summary-schedule.yml`, `16-migrate-triggers.yml` и
-`17-migrate-shorts-message-template.yml`.
+`17-migrate-shorts-message-template.yml` и
+`18-migrate-widen-kind-check.yml`.
 Все они сами проверяют, применена ли уже соответствующая миграция, и
 ничего не ломают при повторном запуске.
 

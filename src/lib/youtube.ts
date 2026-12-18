@@ -8,9 +8,18 @@
 //     (including live broadcasts, since YouTube creates the video
 //     resource the moment a broadcast starts), with real thumbnails of
 //     its own (from the feed itself, no API key needed).
-//   - checkIsCurrentlyLive / checkIsCurrentlyLiveForNewContent: "is this
-//     ALREADY-KNOWN videoId live" -- the official Data API v3
-//     (videos.list) when a key is set, else a page-scraping heuristic.
+//   - checkIsCurrentlyLive: "is this ALREADY-KNOWN-as-live videoId still
+//     live" -- used only to notice a tracked live stream has ended
+//     (src/scheduled.ts). getLiveBroadcastStatus(ForNewContent): the same
+//     official-API-else-scraping check, but for content just discovered
+//     via the RSS feed, as a 3-way live / upcoming (scheduled, not yet
+//     started) / none rather than a plain boolean -- "upcoming" needs its
+//     own branch so a merely-scheduled stream isn't announced as a plain
+//     video the moment it's saved. checkIsCurrentlyLiveForNewContent
+//     (below) is the original boolean version of this same "just
+//     discovered" check, kept for its own tests but no longer called from
+//     src/scheduled.ts, which needs the 3-way answer instead.
+//   - checkIsShort: is an already-known videoId a YouTube Short.
 import { XMLParser } from "fast-xml-parser";
 
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@_" });
@@ -236,6 +245,73 @@ export async function checkIsCurrentlyLive(videoId: string | null, apiKey: strin
   }
 }
 
+/** YouTube's own 3-way state for a broadcast: "live" (actually streaming
+ * right now), "upcoming" (scheduled, saved, but not started -- the creator
+ * picked a time and clicked save, nothing is airing), or "none" (an
+ * ordinary video, never a broadcast at all, or a stream that already
+ * ended and became a VOD). checkIsCurrentlyLive above only ever answers
+ * "live or not", which used to mean an "upcoming" stream fell through to
+ * the same branch as an ordinary video or a Short the moment it first
+ * appeared in the RSS feed (fetchLatestVideo picks it up immediately on
+ * save, well before the creator actually goes live) -- getting announced
+ * as "🎬 Новое видео" before the broadcast had even started. */
+export type LiveBroadcastStatus = "live" | "upcoming" | "none";
+
+export async function getLiveBroadcastStatus(videoId: string | null, apiKey: string | undefined): Promise<LiveBroadcastStatus> {
+  if (!videoId) return "none";
+
+  if (apiKey) {
+    try {
+      const res = await fetch(
+        `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(apiKey)}`,
+      );
+      if (res.ok) {
+        const json = (await res.json()) as { items?: Array<{ snippet?: { liveBroadcastContent?: string } }> };
+        const content = json.items?.[0]?.snippet?.liveBroadcastContent;
+        if (content === "live" || content === "upcoming" || content === "none") return content;
+        // any other/missing value -- fall through to the scraping check
+        // below rather than guess from an undocumented shape
+      } else {
+        console.error(`YouTube Data API request failed (${res.status}), falling back to heuristic check`);
+      }
+    } catch (err) {
+      console.error("YouTube Data API live-status check failed, falling back to heuristic", err);
+    }
+  }
+
+  try {
+    const res = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`);
+    if (!res.ok) return "none";
+    const html = await res.text();
+    if (/"isLiveNow":\s*true/.test(html) || /"liveBroadcastContent":\s*"live"/.test(html)) return "live";
+    if (/"liveBroadcastContent":\s*"upcoming"/.test(html)) return "upcoming";
+    return "none";
+  } catch (err) {
+    console.error("YouTube live-status heuristic check failed", err);
+    return "none";
+  }
+}
+
+/** Same reasoning as checkIsCurrentlyLiveForNewContent below (a single
+ * negative answer right when content is first discovered is ambiguous --
+ * YouTube's own flag can lag a few seconds to a couple of minutes behind
+ * an actual state change), applied to the 3-way status instead of a plain
+ * boolean: returns immediately on "live" (nothing to gain by waiting), but
+ * also re-checks once before settling on "upcoming", since "upcoming" is
+ * exactly the state that can flip to "live" in that same window -- not
+ * re-checking here would re-introduce the very bug this function exists
+ * to fix (an upcoming stream that went live seconds before this poll
+ * getting announced as a plain video instead of as "live"). */
+export async function getLiveBroadcastStatusForNewContent(
+  videoId: string | null,
+  apiKey: string | undefined,
+): Promise<LiveBroadcastStatus> {
+  const first = await getLiveBroadcastStatus(videoId, apiKey);
+  if (first === "live") return first;
+  await sleep(LIVE_FLAG_RECHECK_DELAY_MS);
+  return getLiveBroadcastStatus(videoId, apiKey);
+}
+
 /** Is this already-known videoId a YouTube Short, as opposed to a regular
  * (long-form) upload? No official, documented API field says so directly
  * (videos.list's snippet/contentDetails has nothing named "short" --
@@ -248,14 +324,22 @@ export async function checkIsCurrentlyLive(videoId: string | null, apiKey: strin
  * serves the Shorts UI directly (stays on that path, no redirect) for an
  * ACTUAL Short, but 303-redirects to youtube.com/watch?v={id} for any
  * other videoId, since there is no Shorts-formatted content to show there.
- * A HEAD request is enough -- only the final URL after following the
- * redirect matters, never the response body. */
+ * Only the final URL after following the redirect matters, never the
+ * response body -- but this still asks for the body with an ordinary GET
+ * rather than a bodyless HEAD, deliberately matching the one request shape
+ * (checkChannelLiveNowViaScraping, above) already confirmed to get a real
+ * answer rather than the datacenter-IP anti-bot interstitial this same
+ * file documents at length: a HEAD request is a much rarer, more
+ * machine-like shape of request than any ordinary visitor's browser ever
+ * sends, and is exactly the kind of signal that kind of gate tends to
+ * single out. If YouTube ever serves that interstitial here too, it comes
+ * back as an ordinary 200 at the SAME /shorts/{id} path (no redirect at
+ * all, since the real redirect logic never runs) -- indistinguishable by
+ * this check alone from a genuine Short, so a video that's actually just
+ * being gated would be misread as a Short rather than the reverse. */
 export async function checkIsShort(videoId: string): Promise<boolean> {
   try {
-    const res = await fetch(`https://www.youtube.com/shorts/${encodeURIComponent(videoId)}`, {
-      method: "HEAD",
-      redirect: "follow",
-    });
+    const res = await fetch(`https://www.youtube.com/shorts/${encodeURIComponent(videoId)}`, { redirect: "follow" });
     if (!res.ok) return false; // couldn't tell either way -- default to "not a Short" (-> the existing 'video' behavior)
     return new URL(res.url).pathname.startsWith("/shorts/");
   } catch (err) {

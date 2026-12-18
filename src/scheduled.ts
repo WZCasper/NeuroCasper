@@ -32,9 +32,9 @@ import { checkTiktokStatus } from "./lib/tiktok.js";
 import {
   checkChannelLiveNow,
   checkIsCurrentlyLive,
-  checkIsCurrentlyLiveForNewContent,
   checkIsShort,
   fetchLatestVideo,
+  getLiveBroadcastStatusForNewContent,
 } from "./lib/youtube.js";
 import type { Env, SocialAccountWithStreamer } from "./types.js";
 
@@ -110,12 +110,30 @@ async function checkYoutubeAccount(
   const channel = await getChannelById(env, account.streamer_channel_id);
   if (!channel) return;
 
-  const isLive = await checkIsCurrentlyLiveForNewContent(latest.videoId, env.YOUTUBE_API_KEY);
-  // Live and Shorts are mutually exclusive on YouTube (Shorts are never a
-  // live broadcast), so this check only runs once isLive has already come
-  // back false -- one fewer request on the (presumably much more common)
-  // "it's an ordinary live stream" path.
-  const isShort = !isLive && (await checkIsShort(latest.videoId));
+  const liveStatus = await getLiveBroadcastStatusForNewContent(latest.videoId, env.YOUTUBE_API_KEY);
+
+  if (liveStatus === "upcoming") {
+    // Scheduled and saved, but not actually started -- YouTube creates and
+    // lists the video resource (and fetchLatestVideo above picks it up) the
+    // moment it's saved, well before the creator actually goes live. Post
+    // NOTHING yet, only advance last_video_id so this same still-"upcoming"
+    // entry doesn't get re-fetched and re-checked (including the 8-second
+    // recheck delay above) on every single 5-minute tick between now and
+    // whenever the scheduled time arrives. This does NOT depend on the fast
+    // path above to notice the actual "went live" moment later: that path
+    // (checkChannelLiveNow) runs independently of last_video_id on every
+    // tick whenever this account has no open live post, so it still picks
+    // up the transition to genuinely live on its own, with no further
+    // involvement from this RSS-based path at all.
+    await updateLastVideoId(env, account.id, latest.videoId);
+    return;
+  }
+
+  // Shorts are never a live broadcast, so this only runs once liveStatus
+  // has already come back "none" (never "live", and "upcoming" already
+  // returned above) -- one fewer request on whichever of the other two
+  // paths actually applies.
+  const isShort = liveStatus === "none" && (await checkIsShort(latest.videoId));
 
   await publishOrMerge({
     env,
@@ -125,7 +143,7 @@ async function checkYoutubeAccount(
     streamerName: account.streamer_display_name,
     socialAccountId: account.id,
     platform: "youtube",
-    kind: isLive ? "live" : isShort ? "short" : "video",
+    kind: liveStatus === "live" ? "live" : isShort ? "short" : "video",
     url: `https://www.youtube.com/watch?v=${latest.videoId}`,
     contentId: latest.videoId,
     title: latest.title,

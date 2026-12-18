@@ -591,7 +591,7 @@ export async function deleteExtraLink(env: Env, id: number): Promise<void> {
 // posts / post_platforms
 // ---------------------------------------------------------------------------
 
-/** Minutes a 'video' post stays eligible for another platform to merge into
+/** Minutes a 'video' or 'short' post stays eligible for another platform to merge into
  * (see schema.sql comment on `posts.kind`). 'live' posts don't need a
  * window: they stay open for as long as is_open=1. */
 export const VIDEO_POST_MERGE_WINDOW_MINUTES = 15;
@@ -605,13 +605,22 @@ export async function findOpenPost(env: Env, streamerId: number, kind: PostKind)
       .first<PostRow>();
     return row ?? null;
   }
+  // BUG FIXED HERE: this hardcoded 'video' literal ignored the `kind`
+  // argument entirely for anything that wasn't 'live' -- harmless back when
+  // 'video' really was the only other PostKind value, but once 'short' was
+  // added this meant findOpenPost(env, streamerId, "short") kept matching
+  // an open VIDEO post instead (merging a new Short's platform row into an
+  // unrelated video announcement whenever one happened to still be open
+  // within the merge window), rather than ever matching on an open SHORT
+  // post of its own, or correctly finding none and letting a new post get
+  // created. `kind` must be bound here, not inlined as a literal.
   const row = await env.DB.prepare(
     `SELECT * FROM posts
-     WHERE streamer_id = ? AND kind = 'video' AND is_open = 1
+     WHERE streamer_id = ? AND kind = ? AND is_open = 1
        AND created_at >= datetime('now', ?)
      ORDER BY created_at DESC LIMIT 1`,
   )
-    .bind(streamerId, `-${VIDEO_POST_MERGE_WINDOW_MINUTES} minutes`)
+    .bind(streamerId, kind, `-${VIDEO_POST_MERGE_WINDOW_MINUTES} minutes`)
     .first<PostRow>();
   return row ?? null;
 }
